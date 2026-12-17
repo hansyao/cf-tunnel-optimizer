@@ -61,7 +61,7 @@ def lease(action, key):
         conn.settimeout(95)
         conn.connect(SOCKET)
         peer, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        require(uid == pwd.getpwnam('quotasail').pw_uid and peer == pid() > 0, 'unexpected application')
+        require(uid == 0 and peer > 0, 'unexpected root manager')
         stream = stack.enter_context(conn.makefile('rb', buffering=0))
 
         def exchange(send, expect):
