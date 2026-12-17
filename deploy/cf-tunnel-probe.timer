@@ -1,0 +1,10 @@
+[Unit]
+Description=Probe both transports five minutes after the window boundary
+
+[Timer]
+OnCalendar=*-*-* *:05,35:00 UTC
+AccuracySec=1s
+Persistent=no
+
+[Install]
+WantedBy=timers.target

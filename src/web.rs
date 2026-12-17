@@ -18,7 +18,7 @@ fn response(stream: &mut TcpStream, code: &str, kind: &str, body: &str) -> Resul
 fn handle(
     mut s: TcpStream,
     cfg: &Config,
-    latest: &Mutex<String>,
+    latest: &[Mutex<String>; 2],
     cache: &mut HashMap<u64, (u64, String)>,
 ) -> Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -57,7 +57,9 @@ fn handle(
     let data = match path {
         "/" => return response(&mut s, "200 OK", "text/html", include_str!("index.html")),
         "/app.js" => return response(&mut s, "200 OK", "text/javascript", include_str!("app.js")),
-        "/api/status" => latest.lock().unwrap().clone(),
+        "/api/status" => latest[0].lock().unwrap().clone(),
+        "/api/shadow" => latest[1].lock().unwrap().clone(),
+        "/api/automation" => automation(),
         "/api/doctor" => crate::doctor(),
         "/api/benchmark" => fs::read_to_string(cfg.state.join("benchmark.json"))
             .ok()
@@ -74,22 +76,41 @@ fn handle(
                 .collect::<Vec<_>>();
             format!("[{}]", lines.join(","))
         }
-        p if p.starts_with("/api/report?hours=") => {
+        p if p.starts_with("/api/report?hours=")
+            || p.starts_with("/api/shadow/report?hours=")
+            || p.starts_with("/api/probes?hours=") =>
+        {
+            let shadow = p.starts_with("/api/shadow/");
+            let probes = p.starts_with("/api/probes?");
             let Some(hours) = p
-                .trim_start_matches("/api/report?hours=")
+                .split_once('=')
+                .unwrap()
+                .1
                 .parse::<u64>()
                 .ok()
                 .filter(|n| matches!(n, 1 | 6 | 24 | 168 | 720))
             else {
                 return response(&mut s, "400 Bad Request", "text/plain", "invalid range");
             };
-            if let Some((ts, body)) = cache.get(&hours)
+            let key = hours
+                + if shadow {
+                    1000
+                } else if probes {
+                    2000
+                } else {
+                    0
+                };
+            if let Some((ts, body)) = cache.get(&key)
                 && now().saturating_sub(*ts) < cfg.interval
             {
                 return response(&mut s, "200 OK", json, body);
             }
-            let body = report::build(&cfg.state, hours, cfg.expected, "both")?;
-            cache.insert(hours, (now(), body.clone()));
+            let body = if probes {
+                crate::benchmark::report(&cfg.state, hours)?
+            } else {
+                report::build(&cfg.state, hours, cfg.expected, "both", shadow)?
+            };
+            cache.insert(key, (now(), body.clone()));
             body
         }
         _ => return response(&mut s, "404 Not Found", "text/plain", "not found"),
@@ -97,15 +118,33 @@ fn handle(
     response(&mut s, "200 OK", json, &data)
 }
 
-pub fn serve(cfg: Config) -> Result<String> {
-    let _lock = history::writer(&cfg.state)?;
-    let listener = TcpListener::bind(("127.0.0.1", cfg.port))?;
-    let cfg = Arc::new(cfg);
-    let latest = Arc::new(Mutex::new("null".to_string()));
-    let (ctx, out) = (cfg.clone(), latest.clone());
+fn automation() -> String {
+    // Dynamic users without system bus access can still report enablement.
+    // Don't conflate being enabled at boot with an active timer.
+    let enabled = |unit: &str| {
+        std::path::Path::new("/etc/systemd/system/timers.target.wants")
+            .join(unit)
+            .exists()
+    };
+    let events = fs::read_to_string("/var/log/cf-tunnel-optimizer/rotation.json")
+        .ok()
+        .filter(|v| json::parse(v).is_ok())
+        .unwrap_or_else(|| "null".into());
+    format!(
+        r#"{{"rotate":{},"watch":{},"probe":{},"rotation":{events}}}"#,
+        enabled("cf-tunnel-rotate.timer"),
+        enabled("cf-tunnel-watch.timer"),
+        enabled("cf-tunnel-probe.timer")
+    )
+}
+
+fn collector(ctx: Config, out: Arc<[Mutex<String>; 2]>, shadow: bool) -> Result<()> {
+    let lock = history::writer(&ctx.state)?;
     thread::spawn(move || {
+        let _lock = lock;
+        let mut ready_since = None;
         loop {
-            let s = sample::collect(&ctx).unwrap_or_else(|err| {
+            let mut s = sample::collect(&ctx).unwrap_or_else(|err| {
                 eprintln!("sample unavailable: {err}");
                 Sample {
                     ts: now(),
@@ -113,13 +152,44 @@ pub fn serve(cfg: Config) -> Result<String> {
                     ..Sample::default()
                 }
             });
+            if shadow {
+                s.shadow = true;
+                s.policy = "http2".into();
+                let rotating =
+                    fs::read_to_string("/run/cf-tunnel-rotation/protocol.env").unwrap_or_default();
+                if rotating.trim() == "TUNNEL_TRANSPORT_PROTOCOL=quic" {
+                    s.policy = "quic".into();
+                }
+                if s.start != ready_since.map(|(start, _)| start) {
+                    ready_since = None;
+                }
+                if s.ready >= ctx.expected && ready_since.is_none() {
+                    ready_since = s.start.map(|t| (t, s.ts));
+                }
+                s.warmup = ready_since.is_some_and(|(_, ts)| s.ts.saturating_sub(ts) < 60)
+                    || std::path::Path::new("/run/cf-tunnel-rotation/switching").exists();
+            }
             if let Err(e) = history::append(&ctx.state, &s) {
                 eprintln!("history write failed: {e}")
             }
-            *out.lock().unwrap() = s.json();
+            *out[usize::from(shadow)].lock().unwrap() = s.json();
             thread::sleep(Duration::from_secs(ctx.interval));
         }
     });
+    Ok(())
+}
+
+pub fn serve(cfg: Config) -> Result<String> {
+    let listener = TcpListener::bind(("127.0.0.1", cfg.port))?;
+    let latest = Arc::new(std::array::from_fn(|_| Mutex::new("null".to_string())));
+    if let Some(metrics) = cfg.shadow_metrics {
+        let mut test = cfg.clone();
+        test.metrics = metrics;
+        test.unit = "cf-tunnel-shadow.service".into();
+        test.state.push("shadow");
+        collector(test, latest.clone(), true)?;
+    }
+    collector(cfg.clone(), latest.clone(), false)?;
     let mut cache = HashMap::new();
     for stream in listener.incoming() {
         if let Err(e) = handle(stream?, &cfg, &latest, &mut cache) {

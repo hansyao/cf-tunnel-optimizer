@@ -29,6 +29,7 @@ type candidate struct {
 	IP          string  `json:"ip"`
 	Protocol    string  `json:"protocol"`
 	ALPN        string  `json:"alpn"`
+	ALPNOK      int     `json:"alpn_ok"`
 	Attempts    int     `json:"attempts"`
 	OK          int     `json:"ok"`
 	TCP         []int64 `json:"tcp_ms,omitempty"`
@@ -105,6 +106,9 @@ func (c *candidate) attempt(pool *x509.CertPool, udp *quic.Endpoint) {
 			c.LastFailure = "alpn"
 			return
 		}
+	}
+	if c.ALPN != "" {
+		c.ALPNOK++
 	}
 	c.OK++
 	c.Total = append(c.Total, time.Since(start).Milliseconds())

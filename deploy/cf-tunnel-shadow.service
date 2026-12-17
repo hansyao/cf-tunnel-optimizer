@@ -1,0 +1,40 @@
+[Unit]
+Description=Isolated Cloudflare Tunnel transport test connector
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+DynamicUser=yes
+StateDirectory=cf-tunnel-shadow
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/cf-tunnel-shadow
+LoadCredential=tunnel:/etc/cf-tunnel-shadow/tunnel.token
+LoadCredential=approval:/etc/cf-tunnel-shadow/approval
+Environment=TUNNEL_TRANSPORT_PROTOCOL=http2
+EnvironmentFile=-/run/cf-tunnel-rotation/protocol.env
+UnsetEnvironment=TUNNEL_TOKEN TUNNEL_TOKEN_FILE TUNNEL_CONFIG
+# systemd 247: use credentials only in ExecStart, not ExecStartPre.
+ExecStart=/usr/bin/python3 -I /opt/cf-tunnel-shadow/shadow.py connect 127.0.0.1:20889
+Restart=on-failure
+RestartSec=20s
+TimeoutStopSec=40s
+Nice=10
+MemoryMax=128M
+TasksMax=48
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

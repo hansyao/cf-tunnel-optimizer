@@ -42,7 +42,8 @@ class Monitor(unittest.TestCase):
         self.assertTrue(self.cli('plan', '--protocol', 'http2')['dry_run'])
         for cmd in ['apply-experimental --protocol http2', 'plan --protocol both',
                     'plan --protocol quic --minutes 0', 'benchmark --rounds 50',
-                    'status --metrics 192.0.2.1:7844', 'serve --port 0']:
+                    'status --metrics 192.0.2.1:7844', 'serve --port 0',
+                    'serve --shadow-metrics 127.0.0.1:20888','serve --shadow-metrics 0.0.0.0:20889']:
             self.assertNotEqual(sp.run([BIN, *cmd.split()], cwd=self.d, capture_output=True, timeout=3).returncode, 0)
         self.assertEqual(list(self.d.iterdir()), [])
 
@@ -70,7 +71,12 @@ class Monitor(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
-        p = sp.Popen([BIN, 'serve', '--port', str(port), *metrics], cwd=self.d)
+        shadow = HTTPServer(('127.0.0.1', 0), Fixture)
+        self.addCleanup(shadow.server_close)
+        threading.Thread(target=shadow.serve_forever, daemon=True).start()
+        self.addCleanup(shadow.shutdown)
+        p = sp.Popen([BIN, 'serve', '--port', str(port), *metrics, '--shadow-metrics',
+                      '127.0.0.1:'+str(shadow.server_port)], cwd=self.d)
         self.addCleanup(p.wait, 4)
         self.addCleanup(p.terminate)
 
@@ -84,12 +90,32 @@ class Monitor(unittest.TestCase):
                 c.close()
         for _ in range(60):
             try:
-                if json.loads(fetch('/api/status')[1]):
+                if json.loads(fetch('/api/status')[1]) and json.loads(fetch('/api/shadow')[1]):
                     break
             except ConnectionRefusedError:
                 pass
             time.sleep(.05)
         self.assertEqual(json.loads(fetch('/api/status')[1])['ready'], 1)
+        self.assertEqual(json.loads(fetch('/api/status')[1])['role'],'production')
+        self.assertEqual(json.loads(fetch('/api/shadow')[1])['role'],'test')
+        sr = json.loads(fetch('/api/shadow/report?hours=24')[1])
+        self.assertEqual(sr['scoring'],'link')
+        self.assertEqual(sr['http2']['samples'],1)
+        self.assertEqual(sr['corrupt'],0)
+        self.assertTrue(next((self.d/'state/shadow').glob('samples-*.jsonl')).exists())
+        self.assertIn('watch',json.loads(fetch('/api/automation')[1]))
+        ts = int(time.time())
+        d = self.d/'state/benchmarks'
+        d.mkdir()
+        row = dict(ip='198.41.192.67',protocol='http2',attempts=3,ok=2,total_ms=[110,300],alpn_ok=0)
+        with (d/f'probes-{ts//86400}.jsonl').open('w') as f:
+            for _ in range(2):
+                f.write(json.dumps(dict(ts=ts,candidates=[row]))+'\n')
+        report = json.loads(fetch('/api/probes?hours=24')[1])
+        self.assertEqual(report['batches'],2)
+        self.assertEqual(report['recent'][0][1][1],[3,2,0])
+        self.assertEqual(report['candidates'][0]['ok'],4)
+        self.assertEqual(report['candidates'][0]['alpn_ok'],0)
         self.assertIn(b'CF Tunnel Optimizer', fetch('/')[1])
         self.assertEqual(fetch('/api/apply', 'POST')[0], 405)
         self.assertEqual(fetch('/', headers={'Host':'outside.example'})[0], 403)
@@ -115,3 +141,19 @@ class Monitor(unittest.TestCase):
         self.assertEqual(r['recommendation'], 'http2')
         self.assertEqual(r['http2']['requests'], 30)
         self.assertEqual(r['quic']['error_ratio'], 0)
+
+    def test_link_only_and_warmup(self):
+        state = self.d/'state/shadow'
+        state.mkdir(parents=True)
+        for i in range(33):
+            ts = int(time.time())-960+i*30
+            s = dict(ts=ts,role='test',observed=True,warmup=i<2,ready=1,start=1,requests=0,errors=0,
+                     registrations=4,edges=[dict(index=0,ip='192.0.2.1',protocol='quic',rtt_ms=999 if i<2 else 100)])
+            with (state/f'samples-{ts//86400}.jsonl').open('a') as f:
+                f.write(json.dumps(s)+'\n')
+        self.assertEqual(self.cli('report')['quic']['samples'],0)
+        r = self.cli('report','--shadow','--expected','1')
+        self.assertEqual(r['warmup'],2)
+        self.assertEqual(r['quic']['score'],90)
+        self.assertIsNone(r['quic']['error_ratio'])
+        self.assertEqual(r['quic']['max_ms'],100)

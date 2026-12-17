@@ -4,7 +4,7 @@
 QUIC、HTTP/2 和 `auto` 策略的实际连接监控、历史 JSONL、官方 endpoint 预检、协议
 对比及本机回环 Web 页面。
 
-> 当前版本是可运行的首个实现。它不会尝试预测 Cloudflare Anycast 的固定 POP，
+> 0.2.0 支持独立测试连接器、限时协议轮换和定时预检。它不会尝试预测 Cloudflare Anycast 的固定 POP，
 > 不会通过 Hosts 把任意地址伪装成“香港”或“东京”，也不会默认变更任何 Tunnel。
 
 ## 能力边界
@@ -15,7 +15,7 @@ QUIC、HTTP/2 和 `auto` 策略的实际连接监控、历史 JSONL、官方 end
   被拒绝，绝不按数组顺序关联。
 - QUIC 展示 smoothed/latest/min RTT、cwnd 和 QUIC 丢包。
 - HTTP/2 只在目标 unit 是专用 `DynamicUser` cloudflared 时，通过 Linux
-  `INET_DIAG` 读取其 7844/TCP 的 TCP_INFO；展示 RTT、min RTT（内核提供时）、
+  `INET_DIAG` 读取其 7844/TCP 的 TCP_INFO；若 D-Bus 不可用，则要求 cgroup v2 单进程、动态 UID 正反映射和进程身份一致，无需 CAP_NET_ADMIN。展示 RTT、min RTT（内核提供时）、
   TCP 重传和拥塞窗口。无法读取时显示未知，不伪造 QUIC 丢包。
 - 计数器只在同一 cloudflared 进程、同一协议、时间间隔 ≤180 秒且连接身份可
   关联时计算增量。重启、协议切换和 counter reset 会断开统计区间。
@@ -70,7 +70,9 @@ cloudflared，HTTP/2 TCP_INFO 仅显示 unavailable，不要求以 root 运行�
 每次预检串行、间隔至少 1 秒、每次限时 5 秒、1–5 轮。`ok` 只统计已验证的 TLS
 或 QUIC 握手，TCP 端点可能不协商 ALPN，不等于 HTTP/2 注册成功。每组至少 3 轮、
 2 次成功才按握手通过率减去 P95、波动惩罚排名；不替代真实链路报告。`--save`
-只更新最近一次预检，供 Web 展示。两个统计来源不会互相填补缺失值。
+更新最近一次预检并按 UTC 日追加到 `benchmarks/probes-*.jsonl`（约 30 天），同目录并发写入被拒绝。
+`alpn_ok` 统计成功协商目标 ALPN 的次数，与 `ok` 分列；窗口排名基于每次成功耗时而不是各批 P95 的平均值。
+两个统计来源不会互相填补缺失值。
 
 报告采用 nearest-rank 分位数。每种实际协议至少 30 个样本、900 秒有效区间、
 30 个请求、80% RTT 覆盖率，且有注册计数，才计算启发式评分：满连接率百分数
@@ -104,6 +106,61 @@ Web 端口；它不读取应用数据库、token 或账号，也不会修改 Tun
 `/etc/cf-tunnel-optimizer/monitor.env`。按需在目标机运行
 `sudo /opt/cf-tunnel-optimizer/cf-tunnel-optimizer benchmark --protocol both --rounds 3 --state /var/lib/cf-tunnel-optimizer --save`。
 停止监控使用 `sudo systemctl disable --now cf-tunnel-optimizer.service`。
+
+## 可选独立测试连接器（0.2）
+
+三个层次可以分别启用：基础监控、定时预检、独立测试对照。升级包**不会启动新定时器**，不会覆盖已有监控配置和历史。
+预检不依赖第二条 Tunnel；执行 `sudo systemctl enable --now cf-tunnel-probe.timer` 后每小时的 05、35 分各执行一次三轮双协议预检，最久 14 分钟，不补跑。手动启动同一作业可用 `sudo systemctl start --no-block cf-tunnel-probe.service`。
+
+测试对照使用两个独立的远程管理 Tunnel，均为四连接，生产指标固定 `127.0.0.1:20888`、测试 `127.0.0.1:20889`。不要复用同一 Tunnel 的第二枚凭据。先在 Cloudflare 控制台核对测试 Tunnel **无生产、业务和私网路由**；无需为链路对照发布网站。令牌不能证明远程路由安全，变更远程路由前必须停止自动化。目标机需 `/usr/bin/cloudflared` 支持 `--token-file`，且没有本地 cloudflared 配置。
+
+在可信开发机从独立仓库运行（输入文件仅一枚测试令牌、当前用户持有且权限 0600）：
+
+```bash
+PI_HOST=pi@raspberrypi.local bash "$HOME/cf-tunnel-optimizer/deploy/pi-shadow.sh" < "$HOME/.config/cloudflared/test.token"
+```
+
+脚本只安装 `cf-tunnel-shadow.service`，通过 SSH stdin 单独配置 `/etc/cf-tunnel-shadow/tunnel.token`。不会启动或启用。升级或重新下发令牌必须先停止测试单元并恢复默认协议，重新下发会取消审批。启动时由 DynamicUser 在同一个 ExecStart 中检查 LoadCredential 里的批准身份、生产健康、独立 Tunnel ID 和端口，再 exec cloudflared。协议默认 HTTP/2。日志在该单元的 journal 内，不要公开完整日志。
+
+在目标机**确认路由隔离后**，启用测试和双采集：
+
+```bash
+sudo python3 -I /opt/cf-tunnel-shadow/shadow.py approve --confirm-isolated-routes
+sudo systemctl enable --now cf-tunnel-shadow.service
+curl -fsS http://127.0.0.1:20889/ready
+printf '%s\n' 'SHADOW_OPTIONS=--shadow-metrics 127.0.0.1:20889' | sudo install -m 0600 /dev/stdin /etc/cf-tunnel-optimizer/shadow.env
+sudo systemctl restart cf-tunnel-optimizer.service
+curl -fsS http://127.0.0.1:20900/api/shadow
+```
+
+单独运行 `serve` 可用 `--shadow-metrics 127.0.0.1:20889`。历史保存在状态目录下的 `shadow/`，`role=test`，未标识的旧记录属于生产。用 `report --shadow --compare` 查看对应状态目录的对照。两组各满 30 样本、900 秒有效区间、80% RTT 覆盖且有连续注册计数与抖动样本才有链路评分；用 `min(相邻 RTT 变化 P95 毫秒 / 2,40)` 替代流量错误惩罚，无请求也可评分。测试评分不与生产评分横比，不能推断业务吞吐或流式质量。两条链路独立采集；切换及首次观察到满连接后的 60 秒预热记录不参与评分。
+
+### 定时轮换与恢复
+
+仅在确认可中断测试连接、空闲且测试服务已就绪后，在目标机显式授权持续测试窗口。与下方生产实验策略完全无关。
+
+```bash
+printf '%s\n' '{"enabled":true,"maintenance":true}' | sudo install -m 0600 /dev/stdin /etc/cf-tunnel-optimizer/rotation.json
+sudo systemctl enable --now cf-tunnel-watch.timer
+# 可选：短时 QUIC 试运行，约 120 秒后看门狗恢复默认 HTTP/2
+sudo python3 -I /opt/cf-tunnel-optimizer/rotate.py trial
+# 确认恢复、无异常后再启用
+sudo systemctl enable --now cf-tunnel-rotate.timer
+systemctl list-timers 'cf-tunnel-*'
+```
+
+每小时 00、30 分按 UTC 半小时槽选择协议，每个 UTC 日交换先后次序。测试单元仅通过 `/run/cf-tunnel-rotation/protocol.env` 临时切到 QUIC；不改生产单元、drop-in、Hosts 或 DNS。每 30 秒检查未完成操作、连接健康和到期时间。独占锁、固定单元名、受管文件和 InvocationID 检查阻止并发及过期操作。恢复受生产健康与测试空闲保护，指标缺失、请求未排空、外部重启或文件冲突可延迟恢复；应检查 `cf-tunnel-watch.service` 和 `/var/log/cf-tunnel-optimizer/rotation.json`，不要盲删运行时文件。三次连续失败暂停，排障后手动归档该日志再恢复。系统重启自动清除运行时协议覆盖。
+
+停用顺序（在无测试流量时）：
+
+```bash
+sudo systemctl disable --now cf-tunnel-rotate.timer cf-tunnel-probe.timer
+printf '%s\n' '{"enabled":false,"maintenance":false}' | sudo install -m 0600 /dev/stdin /etc/cf-tunnel-optimizer/rotation.json
+sudo python3 -I /opt/cf-tunnel-optimizer/rotate.py restore
+sudo test ! -e /run/cf-tunnel-rotation/operation.json && sudo systemctl disable --now cf-tunnel-watch.timer
+```
+
+恢复成功后才可升级或停止测试服务。完全退回单监控，删除 `/etc/cf-tunnel-optimizer/shadow.env`，仅重启 `cf-tunnel-optimizer.service` 并停用 `cf-tunnel-shadow.service`。历史保留。所有 Web API 只读；`/api/automation` 显示 timers.target 的开机启用状态（不代表当前任务正在运行）和最近切换，`/api/shadow/report?hours=24`、`/api/probes?hours=24` 显示独立统计。
 
 ## 实验和回滚
 

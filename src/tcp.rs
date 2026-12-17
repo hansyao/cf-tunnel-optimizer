@@ -136,10 +136,33 @@ fn populate(edge: &mut Edge, inode: u32, info: &[u8]) {
     edge.inode = Some(inode);
 }
 
-pub fn enrich(unit: &str, edges: &mut [Edge]) -> Result<()> {
-    if !edges.iter().any(|e| e.protocol == "http2") {
-        return Ok(());
+// On systemd 247, D-Bus may reject DynamicUser clients without nss-systemd.
+// Accept only an unambiguous single process in this exact cgroup and a
+// bidirectional, live dynamic UID mapping owned by the service name.
+fn cgroup_identity(unit: &str) -> Result<(u32, u32)> {
+    let name = unit.strip_suffix(".service").ok_or("invalid unit")?;
+    let pid = fs::read_to_string(format!("/sys/fs/cgroup/system.slice/{unit}/cgroup.procs"))?
+        .trim()
+        .parse::<u32>()?;
+    let mapping = |key: &str| fs::read_link(format!("/run/systemd/dynamic-uid/direct:{key}"));
+    let uid = mapping(name)?
+        .to_str()
+        .ok_or("invalid uid")?
+        .parse::<u32>()?;
+    let group = fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
+    let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
+    if group.trim() != format!("0::/system.slice/{unit}")
+        || mapping(&uid.to_string())? != std::path::Path::new(name)
+        || !status
+            .lines()
+            .any(|line| line == format!("Uid:\t{uid}\t{uid}\t{uid}\t{uid}"))
+    {
+        return Err("ambiguous dynamic identity".into());
     }
+    Ok((pid, uid))
+}
+
+fn identity(unit: &str) -> Result<(u32, u32)> {
     let r = Command::new("/usr/bin/systemctl")
         .args([
             "show",
@@ -152,15 +175,27 @@ pub fn enrich(unit: &str, edges: &mut [Edge]) -> Result<()> {
             "MainPID",
         ])
         .output()?;
+    if !r.status.success() {
+        return cgroup_identity(unit);
+    }
     let text = String::from_utf8(r.stdout)?;
     let field = |key: &str| text.lines().find_map(|s| s.strip_prefix(key));
     let pid: u32 = field("MainPID=").ok_or("no pid")?.parse()?;
     let uid: u32 = field("UID=").ok_or("no uid")?.parse()?;
-    if !r.status.success()
-        || pid == 0
+    if field("DynamicUser=") != Some("yes") {
+        return Err("requires DynamicUser".into());
+    }
+    Ok((pid, uid))
+}
+
+pub fn enrich(unit: &str, edges: &mut [Edge]) -> Result<()> {
+    if !edges.iter().any(|e| e.protocol == "http2") {
+        return Ok(());
+    }
+    let (pid, uid) = identity(unit)?;
+    if pid == 0
         || uid == 0
         || uid == u32::MAX
-        || field("DynamicUser=") != Some("yes")
         || fs::read_to_string(format!("/proc/{pid}/comm"))?.trim() != "cloudflared"
     {
         return Err("expected a dedicated dynamic cloudflared identity".into());

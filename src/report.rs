@@ -84,7 +84,7 @@ impl Stats {
             }
         }
     }
-    fn finish(&mut self) -> (String, Option<f64>) {
+    fn finish(&mut self, shadow: bool) -> (String, Option<f64>) {
         self.rtts.sort_unstable_by(f64::total_cmp);
         self.jitter.sort_unstable_by(f64::total_cmp);
         let p95 = percentile(&self.rtts, 95);
@@ -98,12 +98,18 @@ impl Stats {
             .map(|r| r * 3600.);
         let eligible = self.samples >= 30
             && self.seconds >= 900
-            && self.requests >= 30
+            && (shadow || self.requests >= 30)
             && coverage.unwrap_or_default() >= 0.8;
         let score = if eligible {
-            match (full, p95, errors, reconnect) {
+            // A link-only comparison can measure jitter without business traffic.
+            let penalty = if shadow {
+                percentile(&self.jitter, 95).map(|j| (j / 2.).min(40.))
+            } else {
+                errors.map(|e| (e * 500.).min(40.))
+            };
+            match (full, p95, penalty, reconnect) {
                 (Some(a), Some(p), Some(e), Some(r)) => Some(
-                    (100. * a - (p / 10.).min(40.) - (e * 500.).min(40.) - (r * 2.).min(20.))
+                    (100. * a - (p / 10.).min(40.) - e - (r * 2.).min(20.))
                         .max(0.)
                         .round(),
                 ),
@@ -136,14 +142,30 @@ impl Stats {
     }
 }
 
-pub fn build(dir: &Path, hours: u64, expected: u32, filter: &str) -> Result<String> {
+pub fn build(dir: &Path, hours: u64, expected: u32, filter: &str, shadow: bool) -> Result<String> {
+    let dir = if shadow {
+        dir.join("shadow")
+    } else {
+        dir.to_path_buf()
+    };
+    let mut warmup = 0u64;
     let (mut quic, mut h2) = (Stats::default(), Stats::default());
     let mut prev = None;
     let (mut unavailable, mut unattributed) = (0u64, 0u64);
     let mut trend = BTreeMap::new();
     let mut ips = BTreeMap::new();
     let width = (hours * 3600 / 240).max(1);
-    let corrupt = history::visit(dir, hours, |s| {
+    let corrupt = history::visit(&dir, hours, |s| {
+        if s.shadow != shadow {
+            unattributed += 1;
+            prev = None;
+            return;
+        }
+        if shadow && s.warmup {
+            warmup += 1;
+            prev = None;
+            return;
+        }
         if !s.observed {
             unavailable += 1;
             prev = None;
@@ -173,8 +195,9 @@ pub fn build(dir: &Path, hours: u64, expected: u32, filter: &str) -> Result<Stri
         }
         prev = Some(s);
     })?;
-    let (q, qs) = quic.finish();
-    let (h, hs) = h2.finish();
+    let (q, qs) = quic.finish(shadow);
+    let (h, hs) = h2.finish(shadow);
+    let scoring = if shadow { "link" } else { "traffic" };
     let recommendation = match (qs, hs) {
         _ if filter != "both" || corrupt > 0 || unavailable > 0 || unattributed > 0 => {
             "insufficient_data"
@@ -204,7 +227,7 @@ pub fn build(dir: &Path, hours: u64, expected: u32, filter: &str) -> Result<Stri
     let q = if filter == "http2" { "null" } else { &q };
     let h = if filter == "quic" { "null" } else { &h };
     Ok(format!(
-        r#"{{"hours":{hours},"quic":{q},"http2":{h},"unavailable":{unavailable},"unattributed":{unattributed},"corrupt":{corrupt},"recommendation":"{recommendation}","trend":[{trend}],"edges":[{ips}]}}"#
+        r#"{{"scoring":"{scoring}","warmup":{warmup},"hours":{hours},"quic":{q},"http2":{h},"unavailable":{unavailable},"unattributed":{unattributed},"corrupt":{corrupt},"recommendation":"{recommendation}","trend":[{trend}],"edges":[{ips}]}}"#
     ))
 }
 
@@ -226,6 +249,6 @@ fn no_rates_on_counter_reset_or_transport_change() {
     stats.push(&make(31, 100, "http2"), Some(&a), 4);
     stats.push(&make(301, 200, "quic"), Some(&a), 4);
     assert_eq!(stats.requests, 0);
-    assert_eq!(stats.finish().1, None);
+    assert_eq!(stats.finish(false).1, None);
     assert_eq!(percentile(&[1., 2., 3., 99.], 95), Some(99.));
 }

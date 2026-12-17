@@ -89,6 +89,8 @@ impl Edge {
 
 #[derive(Debug, Default)]
 pub struct Sample {
+    pub shadow: bool,
+    pub warmup: bool,
     pub ts: u64,
     pub observed: bool,
     pub ready: u32,
@@ -121,7 +123,9 @@ impl Sample {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            r#"{{"ts":{},"observed":{},"ready":{},"policy":{},"protocol":"{}","start":{},"inflight":{},"requests":{},"errors":{},"bad_gateway":{},"registrations":{},"edges":[{}]}}"#,
+            r#"{{"role":"{}","warmup":{},"ts":{},"observed":{},"ready":{},"policy":{},"protocol":"{}","start":{},"inflight":{},"requests":{},"errors":{},"bad_gateway":{},"registrations":{},"edges":[{}]}}"#,
+            if self.shadow { "test" } else { "production" },
+            self.warmup,
             self.ts,
             self.observed,
             self.ready,
@@ -139,6 +143,12 @@ impl Sample {
     pub fn read(line: &str) -> Result<Self> {
         let v = json::parse(line)?;
         Ok(Self {
+            shadow: match (v.field("role"), v.string("role")) {
+                (None, _) | (_, Some("production")) => false,
+                (_, Some("test")) => true,
+                _ => return Err("unknown sample role".into()),
+            },
+            warmup: v.boolean("warmup").unwrap_or(false),
             ts: v.num("ts").ok_or("missing timestamp")?,
             observed: v.boolean("observed").ok_or("missing observed")?,
             ready: v.num("ready").ok_or("missing ready count")?,

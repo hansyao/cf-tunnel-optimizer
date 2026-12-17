@@ -1,0 +1,14 @@
+[Unit]
+Description=Guarded test-only protocol rotation
+Requires=cf-tunnel-watch.timer
+After=cf-tunnel-watch.timer
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/cf-tunnel-optimizer/rotate.py rotate
+TimeoutStartSec=330s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+UMask=0077

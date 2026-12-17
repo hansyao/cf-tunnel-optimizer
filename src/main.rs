@@ -1,3 +1,4 @@
+mod benchmark;
 mod history;
 mod json;
 mod report;
@@ -15,12 +16,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const HELP: &str = "cf-tunnel-optimizer 0.1.0 • Linux
+const HELP: &str = "cf-tunnel-optimizer 0.2.0 • Linux
   status                   current connections as JSON (default)
   doctor                   read-only TCP settings
   record                   append a single JSONL sample
-  serve [--port 20900] [--interval 30]  loopback dashboard + collector
-  report [--compare | --protocol quic|http2] [--hours 24]
+  serve [--port 20900] [--interval 30] [--shadow-metrics 127.0.0.1:20889]
+  report [--compare | --protocol quic|http2] [--hours 24] [--shadow]
   benchmark [--protocol both|quic|http2] [--rounds 3] [--save]
   plan --protocol auto|quic|http2 [--hosts IP,IP,IP,IP] [--minutes 30]
   apply-experimental (same options) --confirm-maintenance
@@ -36,6 +37,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
+#[derive(Clone)]
 struct Config {
     metrics: SocketAddr,
     unit: String,
@@ -44,6 +46,7 @@ struct Config {
     state: PathBuf,
     port: u16,
     interval: u64,
+    shadow_metrics: Option<SocketAddr>,
 }
 impl Config {
     fn policy(&self) -> String {
@@ -88,6 +91,8 @@ fn benchmark(cfg: &Config, p: &str, n: u64, save: bool) -> Result<String> {
     if !matches!(p, "quic" | "http2" | "both") || !(1..=5).contains(&n) {
         return Err("invalid benchmark options".into());
     }
+    let dir = cfg.state.join("benchmarks");
+    let _lock = save.then(|| history::writer(&dir)).transpose()?;
     let exe = env::current_exe()?.with_file_name("cf-tunnel-probe");
     let result = Command::new(exe)
         .args([p, &n.to_string()])
@@ -98,9 +103,10 @@ fn benchmark(cfg: &Config, p: &str, n: u64, save: bool) -> Result<String> {
     }
     let data = String::from_utf8(result.stdout)?;
     json::parse(&data)?.array()?;
-    let data = format!(r#"{{"ts":{},"candidates":{}}}"#, now(), data.trim());
+    let ts = now();
+    let data = format!(r#"{{"ts":{ts},"candidates":{}}}"#, data.trim());
     if save {
-        fs::create_dir_all(&cfg.state)?;
+        history::append_row(&dir, "probes", ts, &data)?;
         let tmp = cfg.state.join(format!(".benchmark-{}", std::process::id()));
         let mut f = fs::File::create_new(&tmp)?;
         std::io::Write::write_all(&mut f, data.as_bytes())?;
@@ -196,6 +202,7 @@ fn run() -> Result<String> {
         state: "state".into(),
         port: 20900,
         interval: 30,
+        shadow_metrics: None,
     };
     let (mut protocol, mut rounds, mut minutes, mut hours, mut hosts) =
         ("both".to_owned(), 3, 30, 24, String::new());
@@ -211,6 +218,8 @@ fn run() -> Result<String> {
         let read = matches!(cmd, "status" | "serve" | "record" | "report");
         match key.as_str() {
             "--metrics" if read => cfg.metrics = value()?.parse()?,
+            "--shadow-metrics" if cmd == "serve" => cfg.shadow_metrics = Some(value()?.parse()?),
+            "--shadow" if cmd == "report" => (),
             "--state" if read || cmd == "benchmark" => cfg.state = value()?.into(),
             "--unit" if read => cfg.unit = value()?,
             "--baseline" if read => cfg.baseline = value()?,
@@ -228,7 +237,13 @@ fn run() -> Result<String> {
             _ => return Err(format!("unsupported option: {key}").into()),
         }
     }
-    if !cfg.metrics.ip().is_loopback()
+    if cfg.shadow_metrics.is_some_and(|addr| {
+        !addr.ip().is_loopback()
+            || addr.port() == 0
+            || addr == cfg.metrics
+            || addr.port() == cfg.port
+            || cfg.unit == "cf-tunnel-shadow.service"
+    }) || !cfg.metrics.ip().is_loopback()
         || cfg.metrics.port() == 0
         || cfg.port == 0
         || !cfg.unit.ends_with(".service")
@@ -261,7 +276,13 @@ fn run() -> Result<String> {
             if matches!(protocol.as_str(), "http2" | "quic" | "both")
                 && (!compare || protocol == "both") =>
         {
-            report::build(&cfg.state, hours, cfg.expected, &protocol)
+            report::build(
+                &cfg.state,
+                hours,
+                cfg.expected,
+                &protocol,
+                seen.contains("--shadow"),
+            )
         }
         "benchmark" => benchmark(&cfg, &protocol, rounds, save),
         "plan" | "apply-experimental" | "rollback" | "reset" => {

@@ -15,8 +15,17 @@ flock -n 9
 install -d -m 0700 /run/cf-tunnel-optimizer-guard
 exec 8>/run/cf-tunnel-optimizer-guard/lock
 flock -n 8
+exec 7>/run/cf-tunnel-shadow.lock
+flock -n 7
+[[ ! -e /run/cf-tunnel-rotation/operation.json ]] || { echo 'restore default shadow transport before upgrading' >&2; exit 1; }
 [[ ! -e /run/cf-tunnel-optimizer-guard/active.json ]] || { echo 'active experiment' >&2; exit 1; }
 sha256sum -c SHA256SUMS
+optional=(cf-tunnel-{rotate,watch,probe}.{timer,service})
+for name in "${optional[@]}"; do
+    path=/etc/systemd/system/$name
+    [[ ! -L $path && ( ! -e $path || ( -f $base/$name && -f $base/.managed ) ) ]] || exit 1
+    if [[ -e $path ]]; then cmp -s "$base/$name" "$path" || exit 1; fi
+done
 if [[ ! -f $base/.managed ]]; then
     for path in "$base" "$log" "$conf" /etc/systemd/system/"$unit"; do
         [[ ! -e $path && ! -L $path ]] || { echo "refusing to adopt $path" >&2; exit 1; }
@@ -29,12 +38,16 @@ if [[ ! -f $base/.managed ]]; then
     chmod 0600 "$conf"/*
     touch "$base/.managed"
 fi
+if [[ ! -e $conf/rotation.json ]]; then
+    printf '{"enabled":false,"maintenance":false}\n' >"$conf/rotation.json"
+    chmod 0600 "$conf/rotation.json"
+fi
 for name in cf-tunnel-optimizer cf-tunnel-probe; do
     install -m 0755 "$name" "$base/.$name.new"
     mv -T "$base/.$name.new" "$base/$name"
 done
-install -m 0644 guard.py endpoints.txt "$base/"
-install -m 0644 "$unit" /etc/systemd/system/
+install -m 0644 guard.py endpoints.txt rotate.py shadow.py "${optional[@]}" "$base/"
+install -m 0644 "$unit" "${optional[@]}" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable "$unit"
 systemctl restart "$unit"

@@ -1,0 +1,12 @@
+[Unit]
+Description=Change only the dedicated test connector every half hour
+Requires=cf-tunnel-watch.timer
+After=cf-tunnel-watch.timer
+
+[Timer]
+OnCalendar=*-*-* *:00,30:00 UTC
+AccuracySec=1s
+Persistent=no
+
+[Install]
+WantedBy=timers.target

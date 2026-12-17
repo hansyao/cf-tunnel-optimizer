@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch test protocol leases and recover incomplete changes
+
+[Timer]
+OnCalendar=*-*-* *:*:10,40 UTC
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

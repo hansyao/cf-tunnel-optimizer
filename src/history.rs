@@ -22,15 +22,20 @@ pub fn writer(dir: &Path) -> Result<File> {
 }
 
 pub fn append(dir: &Path, s: &Sample) -> Result<()> {
-    let day = s.ts / DAY;
-    let path = dir.join(format!("samples-{day}.jsonl"));
+    append_row(dir, "samples", s.ts, &s.json())
+}
+
+pub fn append_row(dir: &Path, kind: &str, ts: u64, row: &str) -> Result<()> {
+    let day = ts / DAY;
+    let prefix = format!("{kind}-");
+    let path = dir.join(format!("{prefix}{day}.jsonl"));
     if !path.exists() {
         for f in fs::read_dir(dir)? {
             let f = f?;
             if let Some(n) = f
                 .file_name()
                 .to_str()
-                .and_then(|p| p.strip_prefix("samples-"))
+                .and_then(|p| p.strip_prefix(&prefix))
                 .and_then(|p| p.strip_suffix(".jsonl"))
                 .and_then(|p| p.parse::<u64>().ok())
                 && n < day.saturating_sub(30)
@@ -44,7 +49,7 @@ pub fn append(dir: &Path, s: &Sample) -> Result<()> {
         .append(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(format!("{}\n", s.json()).as_bytes())?;
+    file.write_all(format!("{row}\n").as_bytes())?;
     Ok(())
 }
 

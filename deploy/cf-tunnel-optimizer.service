@@ -9,7 +9,8 @@ StateDirectoryMode=0700
 WorkingDirectory=/var/lib/cf-tunnel-optimizer
 Environment=TARGET_UNIT=cloudflared.service BASELINE=unknown
 EnvironmentFile=-/etc/cf-tunnel-optimizer/monitor.env
-ExecStart=/opt/cf-tunnel-optimizer/cf-tunnel-optimizer serve --state /var/lib/cf-tunnel-optimizer --unit ${TARGET_UNIT} --baseline ${BASELINE}
+EnvironmentFile=-/etc/cf-tunnel-optimizer/shadow.env
+ExecStart=/opt/cf-tunnel-optimizer/cf-tunnel-optimizer serve --state /var/lib/cf-tunnel-optimizer --unit ${TARGET_UNIT} --baseline ${BASELINE} $SHADOW_OPTIONS
 Restart=on-failure
 RestartSec=10s
 UMask=0077

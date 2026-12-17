@@ -1,0 +1,25 @@
+[Unit]
+Description=Rate-limited Cloudflare Tunnel endpoint TLS and QUIC preflight
+After=network-online.target cf-tunnel-optimizer.service cf-tunnel-rotate.service
+Requisite=cf-tunnel-optimizer.service
+
+[Service]
+Type=oneshot
+User=cf-tunnel-optimizer
+DynamicUser=yes
+StateDirectory=cf-tunnel-optimizer
+StateDirectoryMode=0700
+ExecStart=/opt/cf-tunnel-optimizer/cf-tunnel-optimizer benchmark --state /var/lib/cf-tunnel-optimizer --protocol both --rounds 3 --save
+TimeoutStartSec=14min
+StandardOutput=null
+Nice=15
+MemoryMax=80M
+TasksMax=32
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_UNIX
