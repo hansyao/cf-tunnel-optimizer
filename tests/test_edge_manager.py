@@ -1,5 +1,9 @@
 import importlib.util
 import json
+import os
+import socket
+import threading
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
@@ -77,3 +81,40 @@ class Edge(unittest.TestCase):
                 edge.dispatch('tick')
             request.assert_not_called()
         self.assertFalse(self.calls)
+
+    def test_unix_lease_checks_application_uid_pid_and_exclusive_fence(self):
+        path = str(edge.RUN/'lease.sock')
+        (edge.RUN/'edge.lock').touch()
+        with socket.socket(socket.AF_UNIX) as listener, patch.object(edge,'SOCKET',path), \
+                patch.object(edge.g,'BASE',edge.RUN), patch.object(edge,'pid',return_value=os.getpid()) as pid, \
+                patch.object(edge.pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=os.getuid())) as account:
+            listener.bind(path)
+            listener.listen()
+            listener.settimeout(3)
+            messages = []
+            def app():
+                conn, _ = listener.accept()
+                with conn, conn.makefile('rb') as stream:
+                    conn.settimeout(3)
+                    for reply in (b'drained key\n', b'ready key\n', None):
+                        messages.append(stream.readline())
+                        if reply:
+                            conn.sendall(reply)
+            t = threading.Thread(target=app)
+            t.start()
+            with edge.lease('apply','key') as live:
+                live()
+                with (edge.RUN/'edge.lock').open() as f, self.assertRaises(BlockingIOError):
+                    edge.fcntl.flock(f, edge.fcntl.LOCK_SH | edge.fcntl.LOCK_NB)
+                pid.return_value += 1
+                with self.assertRaisesRegex(RuntimeError,'stale'):
+                    live()
+            t.join(4)
+            self.assertEqual(messages,[b'apply key\n',b'check key\n',b'done key\n'])
+            account.assert_called_once_with('quotasail')
+            for uid, process in [(os.getuid()+1,os.getpid()),(os.getuid(),os.getpid()+1)]:
+                pid.return_value = process
+                account.return_value = SimpleNamespace(pw_uid=uid)
+                with self.assertRaisesRegex(RuntimeError, 'unexpected application'), edge.lease('rollback','key'):
+                    self.fail('unexpected grant')
+                listener.accept()[0].close()

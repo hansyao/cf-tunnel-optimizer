@@ -61,7 +61,7 @@ def lease(action, key):
         conn.settimeout(95)
         conn.connect(SOCKET)
         peer, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        require(uid == 0 and peer > 0, 'unexpected root manager')
+        require(uid == pwd.getpwnam('quotasail').pw_uid and peer == pid() > 0, 'unexpected application')
         stream = stack.enter_context(conn.makefile('rb', buffering=0))
 
         def exchange(send, expect):
@@ -319,8 +319,10 @@ def dispatch(action):
     c = candidate()
     if not c or c['ts'] == read('attempt.json'):
         return
-    # No production maintenance or deployment lock during the shadow experiment
-    # beyond the lifecycle serialization. The test always restores its baseline.
+    # Validate exactly this group, not the shadow's own recommendation. Wait
+    # for the shadow to return to its default protocol before consuming a batch.
+    if rotation.ACTIVE.exists() or rotation.ENV.exists() or rotation.SWITCH.exists():
+        return
     save('attempt.json', c['ts'])
     shadow_trial(c)
     require(candidate() == c and enabled(), 'recommendation changed after trial')
