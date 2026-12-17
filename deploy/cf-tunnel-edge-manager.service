@@ -1,21 +1,15 @@
 [Unit]
-Description=Root-only QuotaSail Tunnel edge manager
-After=network-online.target cf-tunnel-optimizer.service
+Description=Check preferred Tunnel edges under an application maintenance lease
+After=cf-tunnel-optimizer.service
 
 [Service]
-Type=simple
-User=root
-ExecStart=/usr/bin/python3 -I /opt/cf-tunnel-optimizer/edge-manager.py
-Restart=on-failure
-RestartSec=5s
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=yes
-ProtectSystem=full
-PrivateDevices=yes
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER CAP_SETUID CAP_SETGID
-RestrictAddressFamilies=AF_INET AF_UNIX
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/cf-tunnel-optimizer/edge-manager.py tick
+TimeoutStartSec=12min
 UMask=0077
-
-[Install]
-WantedBy=multi-user.target
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK

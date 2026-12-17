@@ -19,8 +19,13 @@ exec 7>/run/cf-tunnel-shadow.lock
 flock -n 7
 [[ ! -e /run/cf-tunnel-rotation/operation.json ]] || { echo 'restore default shadow transport before upgrading' >&2; exit 1; }
 [[ ! -e /run/cf-tunnel-optimizer-guard/active.json ]] || { echo 'active experiment' >&2; exit 1; }
+[[ ! -e /run/cf-tunnel-optimizer-edge/active.json && ! -e /run/cf-tunnel-optimizer-edge/pending.json ]] || exit 1
+if [[ -e $conf/manager.token ]]; then
+    echo 'Retire the unsafe 0.3.0 manager and archive manager.token before upgrading.' >&2
+    exit 1
+fi
 sha256sum -c SHA256SUMS
-optional=(cf-tunnel-{rotate,watch,probe}.{timer,service})
+optional=(cf-tunnel-{rotate,watch,probe,edge-manager}.{timer,service})
 for name in "${optional[@]}"; do
     path=/etc/systemd/system/$name
     [[ ! -L $path && ( ! -e $path || ( -f $base/$name && -f $base/.managed ) ) ]] || exit 1
@@ -46,23 +51,17 @@ for name in cf-tunnel-optimizer cf-tunnel-probe; do
     install -m 0755 "$name" "$base/.$name.new"
     mv -T "$base/.$name.new" "$base/$name"
 done
-install -m 0755 guard.py edge-manager.py endpoints.txt rotate.py shadow.py "${optional[@]}" "$base/"
-install -m 0644 "$unit" cf-tunnel-edge-manager.service "${optional[@]}" /etc/systemd/system/
-if [[ ! -f $conf/manager.token ]]; then
-    umask 077
-    python3 -c 'import secrets; print(secrets.token_urlsafe(32))' >"$conf/manager.token"
-    chown root:quotasail "$conf/manager.token" 2>/dev/null || true
-    chmod 0640 "$conf/manager.token"
+install -m 0644 guard.py edge-manager.py endpoints.txt rotate.py shadow.py "${optional[@]}" "$base/"
+install -m 0644 "$unit" "${optional[@]}" /etc/systemd/system/
+if [[ ! -e $conf/edge.json ]]; then
+    printf '{"enabled":false}\n' >"$conf/edge.json"
+    chmod 0600 "$conf/edge.json"
 fi
-if id quotasail >/dev/null 2>&1; then
-    chown root:quotasail "$conf" "$conf/manager.token"
-    chmod 0750 "$conf"
-    chmod 0640 "$conf/manager.token"
-fi
+touch "$base/edge.lock"
+chmod 0644 "$base/edge.lock"
 systemctl daemon-reload
 systemctl enable "$unit"
 systemctl restart "$unit"
-systemctl enable --now cf-tunnel-edge-manager.service
 for _ in {1..15}; do
     if systemctl is-active --quiet "$unit" && curl --noproxy '*' --max-time 2 -fs http://127.0.0.1:20900/api/status | grep -q '"observed":'; then
         echo 'Monitor ready on 127.0.0.1:20900; verify /api/status for tunnel health.'

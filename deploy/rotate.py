@@ -164,6 +164,8 @@ def recover(tid, op, force=False):
 
 
 def dispatch(action):
+    if Path('/run/cf-tunnel-optimizer-edge/pending.json').exists():
+        return  # A shadow validation/restore owns the connector.
     op = read(ACTIVE)
     if action in ('watch', 'restore'):
         if op:

@@ -98,6 +98,11 @@ class Monitor(unittest.TestCase):
         self.assertEqual(json.loads(fetch('/api/status')[1])['ready'], 1)
         self.assertEqual(json.loads(fetch('/api/status')[1])['role'],'production')
         self.assertEqual(json.loads(fetch('/api/shadow')[1])['role'],'test')
+        caps = json.loads(fetch('/api/capabilities')[1])
+        self.assertEqual((caps['version'], caps['api_version']), ('0.3.1', 2))
+        for path in ('/api/candidates', '/api/shadow/candidates'):
+            self.assertIsNone(json.loads(fetch(path)[1])['recommended'])
+            self.assertEqual(fetch(path, 'POST')[0],405)
         sr = json.loads(fetch('/api/shadow/report?hours=24')[1])
         self.assertEqual(sr['scoring'],'link')
         self.assertEqual(sr['http2']['samples'],1)

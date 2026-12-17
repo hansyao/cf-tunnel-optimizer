@@ -1,4 +1,5 @@
 mod benchmark;
+mod candidates;
 mod history;
 mod json;
 mod report;
@@ -16,7 +17,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const HELP: &str = "cf-tunnel-optimizer 0.3.0 • Linux
+const HELP: &str = "cf-tunnel-optimizer 0.3.1 • Linux
   status                   current connections as JSON (default)
   doctor                   read-only TCP settings
   record                   append a single JSONL sample
