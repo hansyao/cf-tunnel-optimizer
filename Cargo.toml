@@ -1,10 +1,10 @@
 [package]
 name = "cf-tunnel-optimizer"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
-description = "Read-only Cloudflare Tunnel transport monitoring for Linux"
+description = "Cloudflare Tunnel transport monitoring and guarded edge selection for Linux"
 
 [profile.release]
 strip = true

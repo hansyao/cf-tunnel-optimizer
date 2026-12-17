@@ -15,7 +15,7 @@
 <section id="automation" hidden><h2>测试调度 · 只读</h2><p id="schedule"></p><p id="next"></p><div id="rotations"></div><h2>最近握手通过率 · 最多 96 批</h2><div id="probeTrend"></div></section>
 <section id="live"><h2>连接明细</h2><div id="connections"></div><small>丢包与 TCP 重传是不同计数器。— 表示未知或不适用。</small></section>
 <section id="compare" hidden><h2>协议统计</h2><div id="stats"></div><small>满连接率仅统计可归属样本；采集失败与混合协议另列。注册事件用于估算重连频率。</small></section>
-<section id="ips" hidden><h2>历史真实连接</h2><div id="observed"></div><h2>官方端点 · 最新预检</h2><p class="muted" id="benchTime"></p><div id="candidates"></div><small>仅 TLS / QUIC 握手，不注册 Tunnel。未协商 ALPN 不能证明 HTTP/2 会话成功。Anycast 不保证 POP。</small><h2 id="rankingTitle"></h2><div id="ranking"></div></section>
+<section id="ips" hidden><h2>历史真实连接</h2><div id="observed"></div><h2>官方端点 · 最新预检</h2><p class="muted" id="benchTime"></p><div id="candidates"></div><small>仅 TLS / QUIC 握手，不注册 Tunnel。未协商 ALPN 不能证明 HTTP/2 会话成功。Anycast 不保证 POP。v0.3 API 只提供候选和能力信息，切换由独立 root guard 执行。</small><h2 id="rankingTitle"></h2><div id="ranking"></div></section>
 <section id="plan" hidden><h2>协议建议</h2><b id="advice"></b><p>两组各需 ≥30 个样本、≥15 分钟有效区间、≥30 个请求及 ≥80% RTT 覆盖。分差小于 5 分不推荐。请匹配时段和流量，另行核对 SSE 和首字节体验。</p><code id="preview"></code><p class="muted">优先只改协议。实验需维护窗口和独立管理员确认，开始和恢复均可能中断流式请求。此页面不能执行变更。</p></section>
 <section id="events" hidden><h2>最近的实验事件</h2><div id="log"></div></section>
 <section id="tcp" hidden><h2>Linux 网络参数（只读）</h2><div id="sys"></div></section>

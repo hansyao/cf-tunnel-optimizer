@@ -16,7 +16,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const HELP: &str = "cf-tunnel-optimizer 0.2.0 • Linux
+const HELP: &str = "cf-tunnel-optimizer 0.3.0 • Linux
   status                   current connections as JSON (default)
   doctor                   read-only TCP settings
   record                   append a single JSONL sample
@@ -26,6 +26,7 @@ const HELP: &str = "cf-tunnel-optimizer 0.2.0 • Linux
   plan --protocol auto|quic|http2 [--hosts IP,IP,IP,IP] [--minutes 30]
   apply-experimental (same options) --confirm-maintenance
   rollback | reset          restore only an active managed experiment
+  The loopback dashboard also exposes /api/capabilities and /api/candidates.
 Options: --state DIR (./state), --metrics 127.0.0.1:20888,
   --unit cloudflared.service, --baseline auto|quic|http2|unknown, --expected 4
 Experiments require the separately installed root guard and its local policy.";

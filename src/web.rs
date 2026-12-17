@@ -59,6 +59,8 @@ fn handle(
         "/app.js" => return response(&mut s, "200 OK", "text/javascript", include_str!("app.js")),
         "/api/status" => latest[0].lock().unwrap().clone(),
         "/api/shadow" => latest[1].lock().unwrap().clone(),
+        "/api/capabilities" => capabilities(cfg),
+        "/api/candidates" => candidates(cfg, latest),
         "/api/automation" => automation(),
         "/api/doctor" => crate::doctor(),
         "/api/benchmark" => fs::read_to_string(cfg.state.join("benchmark.json"))
@@ -116,6 +118,142 @@ fn handle(
         _ => return response(&mut s, "404 Not Found", "text/plain", "not found"),
     };
     response(&mut s, "200 OK", json, &data)
+}
+
+fn capabilities(cfg: &Config) -> String {
+    format!(
+        r#"{{"available":true,"version":"{}","api_version":1,"target_unit":{},"roles":["observe","candidate_scoring","service_scoped_switch"],"switching":"external-root-guard","automatic_switching":false,"public_dns_untouched":true,"global_hosts_untouched":true}}"#,
+        env!("CARGO_PKG_VERSION"),
+        json::quote(&cfg.unit)
+    )
+}
+
+fn candidates(cfg: &Config, latest: &[Mutex<String>; 2]) -> String {
+    let benchmark = fs::read_to_string(cfg.state.join("benchmark.json"))
+        .ok()
+        .filter(|v| json::parse(v).is_ok())
+        .unwrap_or_else(|| r#"{"ts":0,"candidates":[]}"#.into());
+    let current = latest[0].lock().unwrap().clone();
+    let current = if json::parse(&current).is_ok() {
+        current
+    } else {
+        "null".into()
+    };
+    let recommended = recommend(&benchmark, &current);
+    format!(
+        r#"{{"available":true,"version":"{}","recommended":{},"benchmark":{},"current":{}}}"#,
+        env!("CARGO_PKG_VERSION"),
+        recommended,
+        benchmark,
+        current
+    )
+}
+
+fn recommend(benchmark: &str, current: &str) -> String {
+    let Ok(root) = json::parse(benchmark) else {
+        return "null".into();
+    };
+    let Some(rows) = root.field("candidates").and_then(|v| v.array().ok()) else {
+        return "null".into();
+    };
+    let (current_protocol, current_ips) = json::parse(current)
+        .ok()
+        .map(|v| {
+            let protocol = v.string("protocol").map(str::to_owned);
+            let ips = v
+                .field("edges")
+                .and_then(|v| v.array().ok())
+                .map(|edges| {
+                    edges
+                        .iter()
+                        .filter_map(|e| e.string("ip"))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (protocol, ips)
+        })
+        .unwrap_or_default();
+    let mut best: Option<(&str, &str, f64, u64)> = None;
+    let mut active_scores = Vec::new();
+    for row in rows {
+        let (Some(ip), Some(protocol), Some(score), Some(attempts)) = (
+            row.string("ip"),
+            row.string("protocol"),
+            row.num::<f64>("score"),
+            row.num::<u64>("attempts"),
+        ) else {
+            continue;
+        };
+        if attempts < 3 || !score.is_finite() {
+            continue;
+        }
+        if current_protocol.as_deref() == Some(protocol)
+            && current_ips.iter().any(|active| *active == ip)
+        {
+            active_scores.push(score);
+        }
+        if best.is_none_or(|(_, _, old, _)| score > old) {
+            best = Some((ip, protocol, score, attempts));
+        }
+    }
+    let Some((_ip, protocol, score, samples)) = best else {
+        return "null".into();
+    };
+    // Hysteresis: an observed current edge is kept unless the candidate wins by
+    // at least five points. This prevents probe noise from causing restarts.
+    if current_protocol.as_deref() == Some(protocol) && current_ips.len() == 4 {
+        if active_scores.len() != 4
+            || score < active_scores.iter().copied().sum::<f64>() / 4.0 + 5.0
+        {
+            return "null".into();
+        }
+    }
+    let mut selected = Vec::new();
+    let mut seen_regions = [0usize; 2];
+    for row in rows {
+        let (
+            Some(candidate_ip),
+            Some(candidate_protocol),
+            Some(candidate_score),
+            Some(candidate_samples),
+        ) = (
+            row.string("ip"),
+            row.string("protocol"),
+            row.num::<f64>("score"),
+            row.num::<u64>("attempts"),
+        )
+        else {
+            continue;
+        };
+        if candidate_protocol == protocol
+            && candidate_score >= score - 5.0
+            && candidate_samples >= 3
+        {
+            let next_region = if crate::ENDPOINTS
+                .lines()
+                .next()
+                .is_some_and(|line| line.split_whitespace().any(|x| x == candidate_ip))
+            {
+                0
+            } else {
+                1
+            };
+            if seen_regions[next_region] < 2 {
+                selected.push(candidate_ip);
+                seen_regions[next_region] += 1;
+            }
+            if selected.len() == 4 {
+                break;
+            }
+        }
+    }
+    if selected.len() != 4 {
+        return "null".into();
+    }
+    format!(
+        r#"{{"ips":["{}","{}","{}","{}"],"protocol":"{protocol}","score":{score},"samples":{samples}}}"#,
+        selected[0], selected[1], selected[2], selected[3]
+    )
 }
 
 fn automation() -> String {
@@ -197,4 +335,21 @@ pub fn serve(cfg: Config) -> Result<String> {
         }
     }
     Ok(String::new())
+}
+
+#[test]
+fn recommendation_requires_hysteresis_margin() {
+    let benchmark = r#"{"candidates":[
+        {"ip":"198.41.192.167","protocol":"quic","score":73,"attempts":3},
+        {"ip":"198.41.192.57","protocol":"quic","score":72,"attempts":3},
+        {"ip":"198.41.200.13","protocol":"quic","score":71,"attempts":3},
+        {"ip":"198.41.200.193","protocol":"quic","score":71,"attempts":3},
+        {"ip":"198.41.192.67","protocol":"quic","score":70,"attempts":3},
+        {"ip":"198.41.200.23","protocol":"quic","score":70,"attempts":3},
+        {"ip":"198.41.200.33","protocol":"quic","score":70,"attempts":3},
+        {"ip":"198.41.192.77","protocol":"quic","score":70,"attempts":3}]}"#;
+    let current = r#"{"protocol":"quic","edges":[{"ip":"198.41.192.67"},{"ip":"198.41.192.77"},{"ip":"198.41.200.23"},{"ip":"198.41.200.33"}]}"#;
+    assert_eq!(recommend(benchmark, current), "null");
+    let benchmark = benchmark.replace("\"score\":73", "\"score\":76");
+    assert!(recommend(&benchmark, current).contains("198.41.192.167"));
 }

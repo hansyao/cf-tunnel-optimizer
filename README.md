@@ -4,7 +4,7 @@
 QUIC、HTTP/2 和 `auto` 策略的实际连接监控、历史 JSONL、官方 endpoint 预检、协议
 对比及本机回环 Web 页面。
 
-> 0.2.0 支持独立测试连接器、限时协议轮换和定时预检。它不会尝试预测 Cloudflare Anycast 的固定 POP，
+> 0.3.0 支持独立测试连接器、候选边缘 IP 评分和服务级受保护切换。它不会尝试预测 Cloudflare Anycast 的固定 POP，
 > 不会通过 Hosts 把任意地址伪装成“香港”或“东京”，也不会默认变更任何 Tunnel。
 
 ## 能力边界
@@ -163,6 +163,19 @@ sudo test ! -e /run/cf-tunnel-rotation/operation.json && sudo systemctl disable 
 恢复成功后才可升级或停止测试服务。完全退回单监控，删除 `/etc/cf-tunnel-optimizer/shadow.env`，仅重启 `cf-tunnel-optimizer.service` 并停用 `cf-tunnel-shadow.service`。历史保留。所有 Web API 只读；`/api/automation` 显示 timers.target 的开机启用状态（不代表当前任务正在运行）和最近切换，`/api/shadow/report?hours=24`、`/api/probes?hours=24` 显示独立统计。
 
 ## 实验和回滚
+
+### QuotaSail 可选集成（0.3）
+
+v0.3 增加了只读 `/api/capabilities` 和 `/api/candidates`。QuotaSail 的优化构建通过
+独立的 root `edge-manager.py` 执行切换：候选 IP 必须来自官方 endpoint 清单，采用
+15 分钟冷却，并且运行时 hosts overlay 只绑定到目标 cloudflared service。它会在重启后
+验证四条连接和本机应用健康；任一失败都删除 drop-in、恢复默认 `/etc/hosts` namespace
+并回滚。不会修改全局 `/etc/hosts`、DNS、Nginx 或 Cloudflare 路由。
+
+安装包会安装独立的 root-only、loopback-only `cf-tunnel-edge-manager.service`，QuotaSail
+只通过 `/etc/cf-tunnel-optimizer/manager.token` 调用 20901；不授予应用 sudo、shell、
+systemctl 或任意 Python。QuotaSail 在切换前还必须持有自己的维护门并通过
+财务 blocker 检查；优化器本身不读取数据库或凭据。
 
 监控服务没有 root 权限，Web 无写入入口。`deploy/guard.py` 是单独的 root
 guard，默认 `/etc/cf-tunnel-optimizer/experiment.json` 的 `enabled=false`，需运维

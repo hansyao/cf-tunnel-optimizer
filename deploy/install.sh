@@ -46,11 +46,23 @@ for name in cf-tunnel-optimizer cf-tunnel-probe; do
     install -m 0755 "$name" "$base/.$name.new"
     mv -T "$base/.$name.new" "$base/$name"
 done
-install -m 0644 guard.py endpoints.txt rotate.py shadow.py "${optional[@]}" "$base/"
-install -m 0644 "$unit" "${optional[@]}" /etc/systemd/system/
+install -m 0755 guard.py edge-manager.py endpoints.txt rotate.py shadow.py "${optional[@]}" "$base/"
+install -m 0644 "$unit" cf-tunnel-edge-manager.service "${optional[@]}" /etc/systemd/system/
+if [[ ! -f $conf/manager.token ]]; then
+    umask 077
+    python3 -c 'import secrets; print(secrets.token_urlsafe(32))' >"$conf/manager.token"
+    chown root:quotasail "$conf/manager.token" 2>/dev/null || true
+    chmod 0640 "$conf/manager.token"
+fi
+if id quotasail >/dev/null 2>&1; then
+    chown root:quotasail "$conf" "$conf/manager.token"
+    chmod 0750 "$conf"
+    chmod 0640 "$conf/manager.token"
+fi
 systemctl daemon-reload
 systemctl enable "$unit"
 systemctl restart "$unit"
+systemctl enable --now cf-tunnel-edge-manager.service
 for _ in {1..15}; do
     if systemctl is-active --quiet "$unit" && curl --noproxy '*' --max-time 2 -fs http://127.0.0.1:20900/api/status | grep -q '"observed":'; then
         echo 'Monitor ready on 127.0.0.1:20900; verify /api/status for tunnel health.'
