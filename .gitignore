@@ -1,0 +1,7 @@
+/target/
+/state/
+*.jsonl
+*.log
+.env*
+*.key
+__pycache__/

@@ -1,0 +1,12 @@
+[package]
+name = "cf-tunnel-optimizer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Read-only Cloudflare Tunnel transport monitoring for Linux"
+
+[profile.release]
+strip = true
+lto = "thin"
+opt-level = "s"
