@@ -56,6 +56,8 @@ class Guard(unittest.TestCase):
     def test_timer_before_restart_and_idempotent_restore(self):
         g.dispatch(self.args)
         s = json.loads(g.ACTIVE.read_text())
+        self.assertIn((str(g.BASE / 'cf-tunnel-optimizer'), 'status', '--metrics',
+                       '127.0.0.1:20888', '--unit', 'test.service'), self.calls)
         self.assertIn('TRANSPORT_PROTOCOL=http2', g.drop(s).read_text())
         timer = next(i for i,x in enumerate(self.calls) if '--on-active=15min' in x)
         restart = next(i for i,x in enumerate(self.calls) if 'restart' in x)
@@ -68,6 +70,31 @@ class Guard(unittest.TestCase):
         self.assertFalse(g.drop(s).exists())
         self.assertFalse(g.ACTIVE.exists())
         self.assertEqual(sum('restart' in x for x in self.calls), 2)
+
+    def test_timer_failure_never_touches_the_unit(self):
+        ctl = g.ctl
+
+        def fail_timer(*args):
+            if args[0] == 'is-active' and args[-1].endswith('.timer'):
+                raise RuntimeError('timer unavailable')
+            return ctl(*args)
+
+        with patch.object(g, 'ctl', side_effect=fail_timer):
+            with self.assertRaisesRegex(RuntimeError, 'timer unavailable'):
+                g.dispatch(self.args)
+        self.assertFalse(g.ACTIVE.exists())
+        self.assertFalse(g.drop(self.policy).exists())
+        self.assertFalse(any('restart' in x for x in self.calls))
+
+    def test_restore_failure_keeps_independent_timer(self):
+        with patch.object(g, 'wait_ready', side_effect=RuntimeError('wrong protocol')), \
+             patch.object(g, 'restore', side_effect=RuntimeError('restart failed')):
+            with self.assertRaisesRegex(RuntimeError, 'restart failed'):
+                g.dispatch(self.args)
+        self.assertTrue(g.ACTIVE.exists())
+        self.assertFalse(any('stop' in x for x in self.calls))
+        g.dispatch(['expire', json.loads(g.ACTIVE.read_text())['id']])
+        self.assertFalse(g.ACTIVE.exists())
 
     def test_guard_failure_and_foreign_config(self):
         with patch.object(g, 'wait_ready', side_effect=[RuntimeError('wrong protocol'), None]):

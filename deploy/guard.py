@@ -111,7 +111,8 @@ def check_unit(s):
 
 
 def status(s):
-    return json.loads(run(str(BASE / 'cf-tunnel-optimizer'), 'status', '--unit', s['unit']))
+    return json.loads(run(str(BASE / 'cf-tunnel-optimizer'), 'status', '--metrics', '127.0.0.1:20888',
+                          '--unit', s['unit']))
 
 
 def healthy(s, target=False, idle=False):
@@ -163,6 +164,13 @@ def restore(s):
     audit(s, 'restored')
 
 
+def stop_timer(timer):
+    try:
+        ctl('stop', timer + '.timer')
+    except Exception:
+        pass
+
+
 def apply(s):
     require(not ACTIVE.exists(), 'another experiment is active')
     check_unit(s)
@@ -175,19 +183,19 @@ def apply(s):
     write(BACKUP / (stamp+'.json'), json.dumps(dict(previous_drop_in=None, unit=s['unit'], baseline=baseline)))
     audit(s, 'preflight')
     timer = 'cf-tunnel-revert-' + s['id']
-    run('/usr/bin/systemd-run', '--quiet', '--unit=' + timer, '--on-active=' + str(s['minutes']) + 'min',
-        '--timer-property=AccuracySec=1s', '--property=Restart=on-failure', '--property=RestartSec=30s',
-        '/usr/bin/python3', '-I', str(BASE / 'guard.py'), 'expire', s['id'])
-    ctl('is-active', '--quiet', timer + '.timer')
-    check_unit(s)
-    require(status(s)['inflight'] == 0, 'new in-flight requests')
-    if not drop(s).parent.exists():
-        drop(s).parent.mkdir()
-        drop(s).parent.chmod(0o755)
-    if hosts:
-        write(RUN / 'hosts', hosts, 0o644)
-    write(ACTIVE, json.dumps(s))
     try:
+        run('/usr/bin/systemd-run', '--quiet', '--unit=' + timer, '--on-active=' + str(s['minutes']) + 'min',
+            '--timer-property=AccuracySec=1s', '--property=Restart=on-failure', '--property=RestartSec=30s',
+            '/usr/bin/python3', '-I', str(BASE / 'guard.py'), 'expire', s['id'])
+        ctl('is-active', '--quiet', timer + '.timer')
+        check_unit(s)
+        require(status(s)['inflight'] == 0, 'new in-flight requests')
+        if not drop(s).parent.exists():
+            drop(s).parent.mkdir()
+            drop(s).parent.chmod(0o755)
+        if hosts:
+            write(RUN / 'hosts', hosts, 0o644)
+        write(ACTIVE, json.dumps(s))
         write(drop(s), content(s), 0o644)
         ctl('daemon-reload')
         ctl('restart', s['unit'])
@@ -197,7 +205,13 @@ def apply(s):
             '--unit=cf-tunnel-watch-' + s['id'],
             '/usr/bin/python3', '-I', str(BASE / 'guard.py'), 'watch', s['id'])
     except BaseException:
-        restore(s)
+        if ACTIVE.exists():
+            # Keep the independent fallback armed until recovery has succeeded.
+            # A failed restore leaves ACTIVE in place so expire can retry.
+            restore(s)
+        else:
+            (RUN / 'hosts').unlink(missing_ok=True)
+        stop_timer(timer)
         raise
 
 

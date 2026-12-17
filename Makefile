@@ -5,11 +5,11 @@ OUT := target/$(TARGET)/release
 .PHONY: build test arm64 check package
 build:
 	cargo build --locked --release
-	cd probe && CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags='-s -w' -o ../target/release/cf-tunnel-probe .
+	cd probe && CGO_ENABLED=0 go build -buildvcs=false -mod=readonly -trimpath -ldflags='-s -w' -o ../target/release/cf-tunnel-probe .
 
 arm64:
 	cargo build --locked --release --target $(TARGET)
-	cd probe && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=readonly -trimpath -ldflags='-s -w' -o ../$(OUT)/cf-tunnel-probe .
+	cd probe && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -mod=readonly -trimpath -ldflags='-s -w' -o ../$(OUT)/cf-tunnel-probe .
 	cd $(OUT) && sha256sum cf-tunnel-optimizer cf-tunnel-probe
 
 package: arm64
