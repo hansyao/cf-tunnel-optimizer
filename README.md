@@ -166,17 +166,17 @@ sudo test ! -e /run/cf-tunnel-rotation/operation.json && sudo systemctl disable 
 
 ### QuotaSail 可选集成（0.3）
 
-0.3.1 的 `/api/capabilities` 使用 `api_version=2`。`/api/candidates` 和 `/api/shadow/candidates` 返回当前连接、逐 IP 握手分、`preview` 和 `recommended`。按最近 45 分钟内一批预检的原始耗时重算分数，要求 120 秒内的四条同协议连接，官方两区各两条，缺基线、混合协议、预热期、重复或非法输入均不推荐。每区取同协议全成功且至少三次握手的最高两项，QUIC 要求 ALPN。整组均分比当前高至少 5 分才能推荐；预检不代表业务提速。
+0.3.4 的 `/api/capabilities` 使用 `api_version=2`。`/api/candidates` 和 `/api/shadow/candidates` 返回当前连接、逐 IP 握手分、`preview` 和 `recommended`。按最近 45 分钟内一批预检的原始耗时重算分数，要求 120 秒内的四条同协议连接，官方两区各两条，缺基线、混合协议、预热期、重复或非法输入均不推荐。每区取同协议全成功且至少三次握手的最高两项，QUIC 要求 ALPN。整组均分比当前高至少 5 分才能推荐；预检不代表业务提速。
 
 安装只启用只读监控，不启用新定时器，不向应用授予 sudo，不使用 20901 或共享 token。0.3.0 用户需先停止并禁用旧 `cf-tunnel-edge-manager.service`，人工复核旧覆盖及恢复，归档旧 unit 和 `/etc/cf-tunnel-optimizer/manager.token`，再升级。不要覆盖或删除来源不明的文件。
 
 切换控制仅支持单机 QuotaSail、生产 `quotasail-tunnel.service`、源站 8088 和已审批的隔离影子服务。先完成上一节配置。在测试连接器默认 HTTP/2 窗口、无在途请求、预检已完成时，保持 `/etc/cf-tunnel-optimizer/edge.json` 的 `enabled=false`，启动 `sudo systemctl start cf-tunnel-edge-manager.timer` 提供故障恢复，再执行 `sudo python3 -I /opt/cf-tunnel-optimizer/edge-manager.py shadow`。该命令只测试影子预览组，重启影子服务并检查四条实际注册，然后恢复。检查 `/var/log/cf-tunnel-optimizer/edge-switch.jsonl` 的 verified、restored 及无 `/run/cf-tunnel-optimizer-edge/pending.json` 后可停止此定时器。与生产协议实验互斥。
 
-生产授权需另外配置 QuotaSail 优化构建的 `OPTIMIZER_AUTO_SWITCH=true`、启用上述 edge timer 并显式将 root 管理的 `edge.json` 设为 `{"enabled":true}`。定时器每分钟检查；每批至多试一次，冷却 15 分钟。实际推荐组必须先在影子验证并还原，再经本机 `/run/quotasail-maintenance/edge.sock` 双向进程身份检查、排空、主机锁、数据库阻断检查；仅 root oneshot 持有 `/run/lock/quotasail-manage.lock` 和受管文件写权限。只在 `/run` 为指定服务绑定临时 Hosts 并固定观测协议，不改全局 Hosts、DNS、Nginx 或路由。检查四连接完整集合、协议、本地及公网健康，失败回滚到先前配置。恢复失败或进程中断保留写前记录，下次定时器重新申请租约，文件冲突或缺失流量指标时拒绝强制覆盖。恢复仍受严格财务和流量保护，不能保证立即执行。
+生产授权需另外配置 QuotaSail 优化构建的 `OPTIMIZER_AUTO_SWITCH=true`、启用上述 edge timer 并显式将 root 管理的 `edge.json` 设为 `{"enabled":true}`。定时器每分钟检查；每批至多试一次，冷却 15 分钟。production tick 会在申请生产 lease 前自动运行一次隔离 shadow preview，因此不要求测试用 `rotation.json` 开启；`rotation.json` 仍只控制独立测试轮换。实际推荐组必须先在影子验证并还原，再经本机 `/run/quotasail-maintenance/edge.sock` 双向进程身份检查、排空、主机锁、数据库阻断检查；仅 root oneshot 持有 `/run/lock/quotasail-manage.lock` 和受管文件写权限。只在 `/run` 为指定服务绑定临时 Hosts 并固定观测协议，不改全局 Hosts、DNS、Nginx 或路由。检查四连接完整集合、协议、本地及公网健康，失败回滚到先前配置。恢复失败或进程中断保留写前记录，下次定时器重新申请租约，文件冲突或缺失流量指标时拒绝强制覆盖。恢复仍受严格财务和流量保护，不能保证立即执行。
 
 停用生产时先将 `edge.json` 的 `enabled` 改回 false，保留应用授权和定时器直到受管配置已恢复（也可执行 `sudo python3 -I /opt/cf-tunnel-optimizer/edge-manager.py rollback`）。确认无 pending.json、active.json 及运行时 drop-in 后再停用 timer 及应用授权。不要在切换或恢复中升级、撤销租约、启用旧版手工实验或改变路由。
 
-监控服务没有 root 权限，Web 无写入入口。`deploy/guard.py` 是单独的 root
+监控服务没有 root 权限。Web 只提交经过管理员认证和审计的维护意图，不写受管文件、不重启服务；root edge-manager 仍是租约、策略、切换和回滚的唯一权威。`deploy/guard.py` 是单独的 root
 guard，默认 `/etc/cf-tunnel-optimizer/experiment.json` 的 `enabled=false`，需运维
 人员在 Pi 本地审阅并启用，且每次 apply 都需要 `--confirm-maintenance`。
 

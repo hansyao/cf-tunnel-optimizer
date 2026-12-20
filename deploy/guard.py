@@ -115,12 +115,18 @@ def status(s):
                           '--unit', s['unit']))
 
 
+def require_idle(sample):
+    value = sample.get('inflight')
+    require(type(value) is int and 0 <= value < 2**64, 'inflight_gauge_missing')
+    require(value == 0, f'active_traffic:{value}')
+
+
 def healthy(s, target=False, idle=False):
     v = status(s)
     require(v['observed'] and v['ready'] >= 4 and len(v['edges']) == v['ready'] and
             v['protocol'] in ('quic', 'http2'), 'incomplete tunnel')
     if idle:
-        require(v['inflight'] == 0, 'missing in-flight gauge or requests still active')
+        require_idle(v)
     if target:
         require(s['protocol'] in ('auto', v['protocol']), 'wrong active protocol')
         require(not s['ips'] or all(e['ip'] in s['ips'] for e in v['edges']), 'hosts mapping ineffective')
@@ -189,7 +195,7 @@ def apply(s):
             '/usr/bin/python3', '-I', str(BASE / 'guard.py'), 'expire', s['id'])
         ctl('is-active', '--quiet', timer + '.timer')
         check_unit(s)
-        require(status(s)['inflight'] == 0, 'new in-flight requests')
+        require_idle(status(s))
         if not drop(s).parent.exists():
             drop(s).parent.mkdir()
             drop(s).parent.chmod(0o755)

@@ -210,23 +210,30 @@ fn add(to: &mut Option<u64>, v: u64) {
 }
 
 fn metrics(sample: &mut Sample, input: &str) {
+    let mut invalid_inflight = false;
     for line in input.lines().filter(|s| {
         s.starts_with("cloudflared_tunnel_")
             || s.starts_with("quic_client_")
             || s.starts_with("process_start_time_seconds ")
     }) {
-        let Some((key, num)) = line.split_once(' ') else {
-            continue;
-        };
+        let (key, num) = line.split_once(' ').unwrap_or((line, ""));
+        let (k, l) = key.split_once('{').unwrap_or((key, ""));
+        let gauge = k == "cloudflared_tunnel_concurrent_requests_per_tunnel";
         let Some(n) = num
             .split_whitespace()
             .next()
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|n| n.is_finite() && *n >= 0.)
         else {
+            invalid_inflight |= gauge;
             continue;
         };
-        let (k, l) = key.split_once('{').unwrap_or((key, ""));
+        // A partial sum or a fractional sample truncated to zero is not
+        // evidence that it is safe to restart a live tunnel.
+        if gauge && (n.fract() != 0. || n >= u64::MAX as f64) {
+            invalid_inflight = true;
+            continue;
+        }
         let count = n as u64;
         match k.strip_prefix("cloudflared_tunnel_").unwrap_or(k) {
             "process_start_time_seconds" => sample.start = Some(n),
@@ -276,6 +283,9 @@ fn metrics(sample: &mut Sample, input: &str) {
             }
             _ => (),
         }
+    }
+    if invalid_inflight {
+        sample.inflight = None;
     }
 }
 
@@ -345,6 +355,18 @@ pub fn collect(cfg: &Config) -> Result<Sample> {
     s.policy = cfg.policy();
     let _ = tcp::enrich(&cfg.unit, &mut s.edges);
     Ok(s)
+}
+
+#[test]
+fn inflight_requires_a_complete_integer_gauge() {
+    let name = "cloudflared_tunnel_concurrent_requests_per_tunnel";
+    let read = |text: &str| decode(0, "{}", text).unwrap().inflight;
+    assert_eq!(read(""), None);
+    assert_eq!(read(&format!("{name} 0.0")), Some(0));
+    assert_eq!(read(&format!("{name} 1\n{name} 2")), Some(3));
+    for bad in ["-1", "NaN", "0.5", "unknown", ""] {
+        assert_eq!(read(&format!("{name}{{id=\"1\"}} {bad}\n{name} 0")), None);
+    }
 }
 
 #[test]
